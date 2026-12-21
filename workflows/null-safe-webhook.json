@@ -1,0 +1,86 @@
+{
+  "name": "Pattern - Null-safe webhook handling",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "REPLACE_WITH_YOUR_WEBHOOK_PATH",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c1000000-0000-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Never assume the payload shape. Read defensively, normalise, and flag problems.\nconst body = $input.first().json.body ?? {};\nconst contact = body.contact ?? {};\n\nconst clean = (v) => (typeof v === 'string' ? v.trim() : '');\nconst email = clean(contact.email).toLowerCase();\nconst firstName = clean(contact.first_name);\nconst company = clean(body.company?.name);\nconst employees = Number.isFinite(Number(body.company?.employees)) ? Number(body.company.employees) : null;\n\nconst problems = [];\nif (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) problems.push('email_missing_or_invalid');\nif (!firstName) problems.push('first_name_missing');\n\nreturn [{ json: { valid: !problems.includes('email_missing_or_invalid'), problems, email, firstName, company, employees } }];"
+      },
+      "id": "c1000000-0000-4000-8000-000000000002",
+      "name": "Normalise payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "d1000000-0000-4000-8000-000000000001",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1000000-0000-4000-8000-000000000003",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'accepted', warnings: $json.problems }) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "c1000000-0000-4000-8000-000000000004",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [660, -60]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', problems: $json.problems }) }}",
+        "options": { "responseCode": 422 }
+      },
+      "id": "c1000000-0000-4000-8000-000000000005",
+      "name": "Respond 422",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [660, 100]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Normalise payload", "type": "main", "index": 0 }]] },
+    "Normalise payload": { "main": [[{ "node": "Valid?", "type": "main", "index": 0 }]] },
+    "Valid?": {
+      "main": [
+        [{ "node": "Respond 200", "type": "main", "index": 0 }],
+        [{ "node": "Respond 422", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false
+}
