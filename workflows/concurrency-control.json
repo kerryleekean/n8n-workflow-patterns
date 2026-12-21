@@ -1,0 +1,119 @@
+{
+  "name": "Pattern - Concurrency control (single-flight lock)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "REPLACE_WITH_YOUR_WEBHOOK_PATH",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Single-flight lock held in workflow static data.\nconst LOCK_TTL_MS = 2 * 60 * 1000; // stale locks expire so a crash cannot block forever\nconst store = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nif (store.lockedAt && now - store.lockedAt < LOCK_TTL_MS) {\n  return [{ json: { acquired: false, retryAfterSeconds: 30 } }];\n}\nstore.lockedAt = now;\nreturn [{ json: { acquired: true, body: $input.first().json.body ?? {} } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Acquire lock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "leftValue": "={{ $json.acquired }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Lock acquired?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.example.invalid/v1/records",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Protected work (rate-limited API call)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, -100],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "REPLACE_WITH_CREDENTIAL_NAME" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Always release, even if the work above failed (onError: continue).\nconst store = $getWorkflowStaticData('global');\ndelete store.lockedAt;\nreturn [{ json: { released: true, workFailed: $input.first().json.error !== undefined } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Release lock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, -100]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $json.workFailed ? 'failed' : 'processed' }) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'busy', retry_after_seconds: $json.retryAfterSeconds }) }}",
+        "options": { "responseCode": 429 }
+      },
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "name": "Respond 429 busy",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [660, 120]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Acquire lock", "type": "main", "index": 0 }]] },
+    "Acquire lock": { "main": [[{ "node": "Lock acquired?", "type": "main", "index": 0 }]] },
+    "Lock acquired?": {
+      "main": [
+        [{ "node": "Protected work (rate-limited API call)", "type": "main", "index": 0 }],
+        [{ "node": "Respond 429 busy", "type": "main", "index": 0 }]
+      ]
+    },
+    "Protected work (rate-limited API call)": { "main": [[{ "node": "Release lock", "type": "main", "index": 0 }]] },
+    "Release lock": { "main": [[{ "node": "Respond 200", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false
+}
